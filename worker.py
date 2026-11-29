@@ -15,6 +15,8 @@ import tempfile
 import time
 import uuid
 
+import pika
+
 from comum import (FILA_TAREFAS, conectar_rabbit, etcd_apaga, etcd_get, etcd_lista, etcd_put,
                    publicar_evento, publicar_tarefa, registrar)
 
@@ -111,8 +113,13 @@ def ao_receber(ch, metodo, _props, corpo):
 
 if __name__ == "__main__":
     registrar("/sd/workers/" + NOME, {"nome": NOME, "arquitetura": ARQ, "virtualizacao": VIRT}, 10)
-    con, ch = conectar_rabbit()
-    ch.basic_qos(prefetch_count=1)          # uma tarefa por vez
-    ch.basic_consume(FILA_TAREFAS, ao_receber)
-    print("worker", NOME, "esperando tarefas...", flush=True)
-    ch.start_consuming()
+    while True:   # se o RabbitMQ reiniciar, reconecta e continua
+        try:
+            con, ch = conectar_rabbit()
+            ch.basic_qos(prefetch_count=1)          # uma tarefa por vez
+            ch.basic_consume(FILA_TAREFAS, ao_receber)
+            print("worker", NOME, "esperando tarefas...", flush=True)
+            ch.start_consuming()
+        except pika.exceptions.AMQPError as e:
+            print("conexão com o RabbitMQ perdida:", e, flush=True)
+            time.sleep(2)

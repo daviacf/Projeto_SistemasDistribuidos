@@ -53,23 +53,27 @@ def atualizar_estados():
         if not eu_sou_lider:
             time.sleep(1)
             continue
-        con, ch = conectar_rabbit()
-        for metodo, _, corpo in ch.consume(FILA_ESTADOS, inactivity_timeout=1):
-            if not eu_sou_lider:
-                break
-            if metodo is None:
-                continue
-            ev = json.loads(corpo)
-            t = etcd_get("/sd/tarefas/" + ev["id"]) or {"id": ev["id"], "historico": []}
-            if t.get("estado") not in FINAIS:
-                t["estado"] = ev["estado"]
-                for campo in ("worker", "arquitetura", "resultado", "erro"):
-                    if campo in ev:
-                        t[campo] = ev[campo]
-                t["historico"].append({k: v for k, v in ev.items() if k not in ("id", "resultado")})
-                etcd_put("/sd/tarefas/" + ev["id"], t)
-            ch.basic_ack(metodo.delivery_tag)
-        con.close()
+        try:
+            con, ch = conectar_rabbit()
+            for metodo, _, corpo in ch.consume(FILA_ESTADOS, inactivity_timeout=1):
+                if not eu_sou_lider:
+                    break
+                if metodo is None:
+                    continue
+                ev = json.loads(corpo)
+                t = etcd_get("/sd/tarefas/" + ev["id"]) or {"id": ev["id"], "historico": []}
+                if t.get("estado") not in FINAIS:
+                    t["estado"] = ev["estado"]
+                    for campo in ("worker", "arquitetura", "resultado", "erro"):
+                        if campo in ev:
+                            t[campo] = ev[campo]
+                    t["historico"].append({k: v for k, v in ev.items() if k not in ("id", "resultado")})
+                    etcd_put("/sd/tarefas/" + ev["id"], t)
+                ch.basic_ack(metodo.delivery_tag)
+            con.close()
+        except Exception as e:  # RabbitMQ ou etcd caiu: espera e reconecta
+            print("fila de estados:", e, flush=True)
+            time.sleep(2)
 
 
 app = FastAPI(title="MiniGrid simples")
