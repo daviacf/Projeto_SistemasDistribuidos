@@ -1,0 +1,72 @@
+# docker compose up --build
+# Nome do projeto e portas diferentes da versão completa, para as duas
+# poderem existir na mesma máquina.
+name: sd-simples
+
+x-ambiente: &ambiente
+  ETCD_URL: http://etcd:2379
+  RABBIT_URL: amqp://sd:sd@rabbitmq:5672/%2F
+
+x-depende: &depende
+  etcd: { condition: service_healthy }
+  rabbitmq: { condition: service_healthy }
+
+services:
+  etcd:                                   # serviço de nomes + eleição
+    image: quay.io/coreos/etcd:v3.5.17
+    command: [/usr/local/bin/etcd, --listen-client-urls=http://0.0.0.0:2379,
+              --advertise-client-urls=http://etcd:2379, --data-dir=/etcd-data]
+    ports: ["23790:2379"]
+    healthcheck: { test: [CMD, /usr/local/bin/etcdctl, endpoint, health], interval: 3s, retries: 20 }
+
+  rabbitmq:                               # filas persistentes + publicação/assinatura
+    image: rabbitmq:3.13-management
+    hostname: rabbitmq
+    environment: { RABBITMQ_DEFAULT_USER: sd, RABBITMQ_DEFAULT_PASS: sd }
+    ports: ["56720:5672", "15680:15672"]
+    volumes: ["rabbitmq-dados:/var/lib/rabbitmq"]
+    healthcheck: { test: [CMD, rabbitmq-diagnostics, -q, check_port_connectivity], interval: 5s, retries: 30 }
+
+  coordenador-1:
+    build: .
+    image: sd-simples
+    command: [uvicorn, coordenador:app, --host, 0.0.0.0, --port, "8000"]
+    environment: { <<: *ambiente, NOME: coordenador-1, URL_PUBLICA: "http://localhost:9001" }
+    ports: ["9001:8000"]
+    depends_on: *depende
+
+  coordenador-2:
+    build: .
+    image: sd-simples
+    command: [uvicorn, coordenador:app, --host, 0.0.0.0, --port, "8000"]
+    environment: { <<: *ambiente, NOME: coordenador-2, URL_PUBLICA: "http://localhost:9002" }
+    ports: ["9002:8000"]
+    depends_on: *depende
+
+  worker-x86-1:
+    build: .
+    image: sd-simples
+    environment: { <<: *ambiente, NOME: conteiner-x86-1, VIRT: conteiner }
+    cpus: "0.5"                           # limites de CPU e memória do contêiner
+    mem_limit: 256m
+    depends_on: *depende
+
+  worker-x86-2:
+    build: .
+    image: sd-simples
+    environment: { <<: *ambiente, NOME: conteiner-x86-2, VIRT: conteiner }
+    cpus: "0.5"
+    mem_limit: 256m
+    depends_on: *depende
+
+  worker-arm:                             # outra arquitetura: ARM64 emulado (QEMU)
+    build: .
+    image: sd-simples-arm
+    platform: linux/arm64
+    environment: { <<: *ambiente, NOME: conteiner-arm64-1, VIRT: conteiner-arm-emulado }
+    cpus: "0.5"
+    mem_limit: 256m
+    depends_on: *depende
+
+volumes:
+  rabbitmq-dados:
