@@ -5,6 +5,7 @@
     GET  /tarefas/{id}         consulta estado e resultado
     POST /tarefas/{id}/migrar  pede a migração de uma tarefa em execução
     GET  /cluster              líder e workers registrados
+    GET  /                     interface HTML (painel.html)
 """
 import os
 import threading
@@ -14,6 +15,8 @@ import json
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from comum import (FILA_ESTADOS, FINAIS, conectar_rabbit, etcd_apaga, etcd_cria_se_nao_existe,
@@ -70,6 +73,13 @@ def atualizar_estados():
 
 
 app = FastAPI(title="MiniGrid simples")
+# a página aberta em uma réplica pode enviar tarefas para a outra (a líder)
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+
+@app.get("/")
+def painel():
+    return FileResponse(os.path.join(os.path.dirname(os.path.abspath(__file__)), "painel.html"))
 
 
 @app.on_event("startup")
@@ -106,7 +116,8 @@ def so_lider():
 def submeter(t: NovaTarefa):
     so_lider()
     tid = uuid.uuid4().hex[:8]
-    etcd_put("/sd/tarefas/" + tid, {"id": tid, "estado": "recebida", "historico": []})
+    etcd_put("/sd/tarefas/" + tid, {"id": tid, "estado": "recebida", "criada": time.time(),
+                                     "tipo": "bc" if t.bc else "código", "historico": []})
     con, ch = conectar_rabbit()
     publicar_tarefa(ch, {"id": tid, "codigo": t.codigo, "bc": t.bc, "entrada": t.entrada})
     publicar_evento(ch, tid, "recebida", coordenador=NOME)

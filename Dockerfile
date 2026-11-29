@@ -5,6 +5,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends bc && rm -rf /v
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY *.py ./
+COPY *.py painel.html ./
 ENV PYTHONUNBUFFERED=1
 CMD ["python", "worker.py"]

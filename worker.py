@@ -8,6 +8,7 @@ worker continua do último checkpoint (migração).
 import json
 import os
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,7 @@ ARQ = platform.machine().lower()
 NOME = os.environ.get("NOME") or "%s-%s-%s" % (VIRT, ARQ, uuid.uuid4().hex[:4])
 SANDBOX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sandbox.py")
 LIMITE_CARGA = float(os.environ.get("LIMITE_CARGA", "3"))
+TEM_BC = shutil.which("bc") is not None
 
 
 def bc(expressao):
@@ -70,8 +72,10 @@ def ao_receber(ch, metodo, _props, corpo):
     tarefa = json.loads(corpo)
     tid = tarefa["id"]
 
-    # Esta tarefa saiu daqui por sobrecarga: deixa outro worker pegar.
-    if tarefa.get("evitar") == NOME and len(etcd_lista("/sd/workers/")) > 1:
+    # Devolve à fila para outro worker pegar se: a tarefa saiu daqui por
+    # sobrecarga, ou ela pede o programa bc e esta máquina não o tem (ex.: Windows).
+    sem_bc = tarefa.get("bc") and not TEM_BC
+    if (sem_bc or tarefa.get("evitar") == NOME) and len(etcd_lista("/sd/workers/")) > 1:
         time.sleep(1)
         publicar_tarefa(ch, tarefa)
         ch.basic_ack(metodo.delivery_tag)

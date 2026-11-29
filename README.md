@@ -8,7 +8,7 @@ trabalhador livre, executa e devolve o resultado. Se o trabalhador cair no
 meio, outro continua a partir do último checkpoint.
 
 Esta é a versão **mais simples possível**: todo o sistema cabe em 6 arquivos
-Python.
+Python e uma página HTML.
 
 | Arquivo | O que faz | Linhas |
 |---|---|---|
@@ -18,6 +18,7 @@ Python.
 | `sandbox.py` | Interpretador isolado que executa o código recebido | ~30 |
 | `cliente.py` | Cliente de linha de comando e painel de monitoramento | ~100 |
 | `primos.py` | Tarefa de exemplo (conta primos, com checkpoints) | ~25 |
+| `painel.html` | Interface visual: envia tarefas, mostra líder, workers, tarefas e histórico | ~230 |
 
 ## Arquitetura
 
@@ -77,6 +78,13 @@ podem rodar juntas: coordenadores em `localhost:9001` e `localhost:9002`,
 etcd em `23790`, RabbitMQ em `56720` e o painel dele em
 <http://localhost:15680> (usuário e senha `sd`).
 
+**Interface visual:** abra <http://localhost:9001> (ou <http://localhost:9002>). Nela dá para
+enviar tarefas (primos, `bc` ou código livre), ver qual coordenador é o líder,
+os workers registrados no etcd, o estado de cada tarefa, o histórico de eventos
+(incluindo migrações) e pedir a migração de uma tarefa com o botão **migrar**.
+A página atualiza sozinha a cada segundo e continua funcionando mesmo se o
+coordenador que a serviu cair: ela passa a falar com a outra réplica.
+
 Worker fora do Docker (VM de processo), em outro terminal:
 
 ```
@@ -99,6 +107,7 @@ python cliente.py painel
 
 | O que mostrar | Como |
 |---|---|
+| Tudo visualmente | Deixar <http://localhost:9001> aberto durante o vídeo: líder, workers, tarefas e migrações aparecem ao vivo |
 | Inicialização e registro no serviço de nomes | `docker compose up` e depois `python cliente.py cluster` (lista o líder e os workers registrados) |
 | Worker que entra depois | Rodar `worker-windows.ps1` e repetir `cluster`: o worker novo aparece e passa a receber tarefas |
 | Submissão por RPC e passagem pela fila | Em um terminal, `python cliente.py painel`; em outro, `python cliente.py enviar primos.py`. Mostrar a fila em <http://localhost:15680> |
@@ -112,7 +121,7 @@ python cliente.py painel
 
 ## 1. Interface do middleware e transparências
 
-O cliente usa uma interface pequena e uniforme: **submeter** (`POST
+O cliente (`cliente.py` ou a página `painel.html`, servida em `GET /`) usa uma interface pequena e uniforme: **submeter** (`POST
 /tarefas`), **consultar estado e resultado** (`GET /tarefas/{id}`), **listar**
 (`GET /tarefas`), **pedir migração** (`POST /tarefas/{id}/migrar`) e **ver o
 cluster** (`GET /cluster`).
@@ -244,6 +253,7 @@ o líder de novo.
 | Ferramenta | Uso |
 |---|---|
 | Python 3.12 (contêineres) / 3.8+ (Windows) | Linguagem |
+| HTML + JavaScript puro | Interface visual (sem bibliotecas) |
 | FastAPI + uvicorn | API REST do coordenador |
 | pika | Cliente do RabbitMQ (AMQP) |
 | requests | HTTP para o coordenador e para a API JSON do etcd |

@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MiniGrid</title>
+<style>
+  :root { --bg:#f4f6f9; --card:#fff; --ink:#1c2230; --muted:#687086; --line:#e2e6ee;
+          --azul:#2f6fde; --verde:#1e9e62; --ambar:#c98a00; --vermelho:#d64545; --roxo:#7a4fd6; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.45 system-ui, "Segoe UI", sans-serif; }
+  header { background:var(--ink); color:#fff; padding:14px 24px; display:flex; gap:16px; align-items:baseline; flex-wrap:wrap; }
+  header h1 { margin:0; font-size:20px; }
+  header .sub { color:#aeb6c8; }
+  #conexao { margin-left:auto; font-size:13px; }
+  main { display:grid; grid-template-columns: 380px 1fr; gap:16px; padding:16px 24px; max-width:1400px; margin:0 auto; }
+  @media (max-width: 900px) { main { grid-template-columns:1fr; padding:16px; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  .wide { grid-column: 1 / -1; }
+  h2 { margin:0 0 10px; font-size:12px; letter-spacing:.06em; text-transform:uppercase; color:var(--muted); }
+  .abas { display:flex; gap:6px; margin-bottom:10px; }
+  .abas button { flex:1; border:1px solid var(--line); background:#fff; padding:6px; border-radius:6px; cursor:pointer; }
+  .abas button.ativa { background:var(--ink); color:#fff; border-color:var(--ink); }
+  label { display:block; font-size:12px; color:var(--muted); margin:8px 0 4px; }
+  input, textarea { width:100%; padding:7px 9px; border:1px solid var(--line); border-radius:6px; font:13px ui-monospace, Consolas, monospace; }
+  textarea { height:220px; resize:vertical; }
+  .enviar { margin-top:12px; width:100%; padding:9px; border:0; border-radius:6px; background:var(--azul); color:#fff; font-weight:600; cursor:pointer; }
+  .enviar:disabled { opacity:.6; }
+  #msg { margin-top:8px; font-size:13px; min-height:18px; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { font-size:12px; color:var(--muted); font-weight:600; }
+  code { font:12px ui-monospace, Consolas, monospace; }
+  .pill { display:inline-block; padding:1px 9px; border-radius:99px; color:#fff; font-size:12px; font-weight:600; white-space:nowrap; }
+  .recebida{background:var(--azul)} .em_execucao{background:var(--ambar)} .concluida{background:var(--verde)}
+  .migrada{background:var(--roxo)} .falhou{background:var(--vermelho)}
+  .lider { color:var(--verde); font-weight:700; }
+  .chip { border:1px solid var(--line); border-radius:6px; padding:0 6px; font-size:12px; }
+  .resultado { max-width:340px; overflow-wrap:anywhere; color:var(--muted); }
+  .mini { border:1px solid var(--line); background:#fff; border-radius:5px; padding:2px 8px; cursor:pointer; font-size:12px; }
+  tr.sel td { background:#f0f5ff; }
+  tbody tr { cursor:pointer; }
+  .tl { list-style:none; margin:0; padding:0; }
+  .tl li { display:flex; gap:10px; padding:5px 0; border-bottom:1px dashed var(--line); align-items:baseline; flex-wrap:wrap; }
+  .vazio { color:var(--muted); }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  @media (max-width: 900px) { .grid2 { grid-template-columns:1fr; } }
+  .scroll { overflow-x:auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>MiniGrid</h1><span class="sub">execução distribuída de tarefas</span>
+  <span id="conexao">conectando...</span>
+</header>
+
+<main>
+  <section class="card">
+    <h2>Nova tarefa</h2>
+    <div class="abas">
+      <button data-aba="primos" class="ativa">Primos</button>
+      <button data-aba="bc">bc (legado)</button>
+      <button data-aba="codigo">Código livre</button>
+    </div>
+    <div id="aba-primos">
+      <label>Contar primos até n (mais alto = mais demorado; bom para testar migração)</label>
+      <input id="n" type="number" value="60000" min="100" step="10000">
+    </div>
+    <div id="aba-bc" hidden>
+      <label>Expressão para o programa <code>bc -l</code></label>
+      <input id="expr" value="4*a(1)">
+    </div>
+    <div id="aba-codigo" hidden>
+      <label>Código Python (precisa ter <code>def run(entrada, estado, checkpoint)</code>)</label>
+      <textarea id="codigo"></textarea>
+      <label>Entrada (JSON)</label>
+      <input id="entrada" value='{"n": 20000}'>
+    </div>
+    <button class="enviar" id="btn">Enviar tarefa</button>
+    <div id="msg"></div>
+  </section>
+
+  <div class="grid2">
+    <section class="card">
+      <h2>Coordenadores (réplicas)</h2>
+      <table><thead><tr><th>Nome</th><th>Endereço</th><th>Papel</th></tr></thead><tbody id="coords"></tbody></table>
+    </section>
+    <section class="card">
+      <h2>Workers registrados no etcd</h2>
+      <table><thead><tr><th>Nome</th><th>Arquitetura</th><th>Virtualização</th></tr></thead><tbody id="workers"></tbody></table>
+    </section>
+  </div>
+
+  <section class="card wide scroll">
+    <h2>Tarefas <span style="text-transform:none;letter-spacing:0">(clique em uma para ver o histórico)</span></h2>
+    <table>
+      <thead><tr><th>Id</th><th>Tipo</th><th>Estado</th><th>Worker</th><th>Arquitetura</th><th>Migrações</th><th>Resultado</th><th></th></tr></thead>
+      <tbody id="tarefas"></tbody>
+    </table>
+  </section>
+
+  <section class="card wide">
+    <h2>Histórico da tarefa <code id="sel-id"></code></h2>
+    <ul class="tl" id="historico"><li class="vazio">Selecione uma tarefa.</li></ul>
+  </section>
+</main>
+
+<script>
+const PRIMOS = `import platform
+import time
+
+
+def run(entrada, estado, checkpoint):
+    n = entrada.get("n", 100000)
+    estado = estado or {"proximo": 2, "total": 0, "maquinas": []}
+    if platform.machine() not in estado["maquinas"]:
+        estado["maquinas"].append(platform.machine())
+
+    while estado["proximo"] <= n:
+        fim = min(estado["proximo"] + 5000, n + 1)
+        for k in range(estado["proximo"], fim):
+            if k > 1 and all(k % d for d in range(2, int(k ** 0.5) + 1)):
+                estado["total"] += 1
+        estado["proximo"] = fim
+        time.sleep(1)
+        checkpoint(estado)
+
+    return {"primos_ate_n": estado["total"], "maquinas": estado["maquinas"]}
+`;
+document.getElementById("codigo").value = PRIMOS;
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const hora = t => t ? new Date(t * 1000).toLocaleTimeString("pt-BR") : "";
+const pill = e => `<span class="pill ${esc(e)}">${esc(e).replace("_", " ")}</span>`;
+
+// Endereços conhecidos dos coordenadores: começa pela réplica que serviu a página.
+// Se ela cair, o painel continua pelas outras (transparência de falhas).
+let coordenadores = [location.origin];
+let lider = null, selecionada = null, aba = "primos";
+
+async function api(caminho, opcoes) {
+  for (const base of coordenadores) {
+    try {
+      const r = await fetch(base + caminho, opcoes);
+      return { r, base };
+    } catch (e) { /* réplica fora do ar: tenta a próxima */ }
+  }
+  throw new Error("nenhum coordenador respondeu");
+}
+
+async function atualizar() {
+  try {
+    const { r, base } = await api("/cluster");
+    const c = await r.json();
+    lider = c.lider;
+    const urls = Object.values(c.coordenadores).map(x => x.url);
+    coordenadores = [...new Set([base, ...urls, ...coordenadores])];
+    $("conexao").textContent = `conectado a ${c.eu} · líder: ${lider ? lider.nome : "em eleição..."}`;
+
+    $("coords").innerHTML = Object.values(c.coordenadores).map(x =>
+      `<tr><td>${esc(x.nome)}</td><td><code>${esc(x.url)}</code></td>
+       <td>${lider && x.nome === lider.nome ? '<span class="lider">LÍDER</span>' : "réplica"}</td></tr>`).join("")
+      || '<tr><td colspan="3" class="vazio">nenhum</td></tr>';
+    $("workers").innerHTML = Object.values(c.workers).map(w =>
+      `<tr><td><code>${esc(w.nome)}</code></td><td><span class="chip">${esc(w.arquitetura)}</span></td>
+       <td>${esc(w.virtualizacao)}</td></tr>`).join("")
+      || '<tr><td colspan="3" class="vazio">nenhum worker registrado</td></tr>';
+
+    const tarefas = await (await api("/tarefas")).r.json();
+    tarefas.sort((a, b) => (b.criada || 0) - (a.criada || 0));
+    $("tarefas").innerHTML = tarefas.slice(0, 30).map(t => {
+      const migr = (t.historico || []).filter(h => h.estado === "migrada").length;
+      const res = t.estado === "falhou" ? t.erro : t.resultado;
+      const botao = t.estado === "em_execucao" || t.estado === "migrada"
+        ? `<button class="mini" onclick="event.stopPropagation(); migrar('${t.id}')">migrar</button>` : "";
+      return `<tr class="${t.id === selecionada ? "sel" : ""}" onclick="selecionar('${t.id}')">
+        <td><code>${esc(t.id)}</code></td><td>${esc(t.tipo || "")}</td><td>${pill(t.estado)}</td>
+        <td><code>${esc(t.worker || "—")}</code></td><td>${esc(t.arquitetura || "")}</td><td>${migr}</td>
+        <td class="resultado"><code>${res === undefined ? "" : esc(JSON.stringify(res))}</code></td><td>${botao}</td></tr>`;
+    }).join("") || '<tr><td colspan="8" class="vazio">nenhuma tarefa ainda</td></tr>';
+
+    const t = tarefas.find(x => x.id === selecionada);
+    if (t) {
+      $("sel-id").textContent = t.id;
+      $("historico").innerHTML = (t.historico || []).map(h => {
+        const { estado, hora: hr, ...resto } = h;
+        return `<li><span>${hora(hr)}</span>${pill(estado)}<code>${esc(JSON.stringify(resto))}</code></li>`;
+      }).join("") || '<li class="vazio">sem eventos ainda</li>';
+    }
+  } catch (e) {
+    $("conexao").textContent = "sem conexão com os coordenadores";
+  }
+}
+
+function selecionar(id) { selecionada = id; atualizar(); }
+
+async function enviarParaLider(caminho, corpo) {
+  // Escritas só no líder: se a réplica responder 503, procura o líder de novo.
+  for (let i = 0; i < 15; i++) {
+    const destino = lider ? lider.url : location.origin;
+    try {
+      const r = await fetch(destino + caminho, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: corpo ? JSON.stringify(corpo) : undefined });
+      if (r.status !== 503) return { dados: await r.json(), por: r.headers.get("X-Coordenador") || destino, ok: r.ok };
+    } catch (e) { /* líder caiu */ }
+    $("msg").textContent = "procurando o coordenador líder...";
+    await new Promise(ok => setTimeout(ok, 1000));
+    await atualizar();
+  }
+  throw new Error("nenhum líder disponível");
+}
+
+$("btn").onclick = async () => {
+  let corpo;
+  try {
+    if (aba === "primos") corpo = { codigo: PRIMOS, entrada: { n: Number($("n").value) } };
+    else if (aba === "bc") corpo = { bc: $("expr").value };
+    else corpo = { codigo: $("codigo").value, entrada: JSON.parse($("entrada").value || "{}") };
+  } catch (e) { $("msg").textContent = "entrada JSON inválida"; return; }
+  $("btn").disabled = true;
+  try {
+    const { dados, por, ok } = await enviarParaLider("/tarefas", corpo);
+    $("msg").innerHTML = ok ? `tarefa <code>${esc(dados.id)}</code> recebida por ${esc(por)}` : esc(JSON.stringify(dados));
+    if (ok) selecionada = dados.id;
+  } catch (e) { $("msg").textContent = e.message; }
+  $("btn").disabled = false;
+  atualizar();
+};
+
+async function migrar(id) {
+  const { dados } = await enviarParaLider(`/tarefas/${id}/migrar`);
+  $("msg").textContent = dados.ok || JSON.stringify(dados);
+}
+
+document.querySelectorAll(".abas button").forEach(b => b.onclick = () => {
+  aba = b.dataset.aba;
+  document.querySelectorAll(".abas button").forEach(x => x.classList.toggle("ativa", x === b));
+  for (const nome of ["primos", "bc", "codigo"]) $("aba-" + nome).hidden = nome !== aba;
+});
+
+atualizar();
+setInterval(atualizar, 1000);
+</script>
+</body>
+</html>
