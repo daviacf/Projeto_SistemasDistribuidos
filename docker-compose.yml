@@ -29,7 +29,6 @@ services:
 
   coordenador-1:
     build: .
-    image: sd-simples
     command: [uvicorn, coordenador:app, --host, 0.0.0.0, --port, "8000"]
     environment: { <<: *ambiente, NOME: coordenador-1, URL_PUBLICA: "http://localhost:9001" }
     ports: ["9001:8000"]
@@ -37,7 +36,6 @@ services:
 
   coordenador-2:
     build: .
-    image: sd-simples
     command: [uvicorn, coordenador:app, --host, 0.0.0.0, --port, "8000"]
     environment: { <<: *ambiente, NOME: coordenador-2, URL_PUBLICA: "http://localhost:9002" }
     ports: ["9002:8000"]
@@ -45,7 +43,6 @@ services:
 
   worker-x86-1:
     build: .
-    image: sd-simples
     environment: { <<: *ambiente, NOME: conteiner-x86-1, VIRT: conteiner }
     cpus: "0.5"                           # limites de CPU e memória do contêiner
     mem_limit: 256m
@@ -53,7 +50,6 @@ services:
 
   worker-x86-2:
     build: .
-    image: sd-simples
     environment: { <<: *ambiente, NOME: conteiner-x86-2, VIRT: conteiner }
     cpus: "0.5"
     mem_limit: 256m
@@ -61,7 +57,6 @@ services:
 
   worker-arm:                             # outra arquitetura: ARM64 emulado (QEMU)
     build: .
-    image: sd-simples-arm
     platform: linux/arm64
     environment: { <<: *ambiente, NOME: conteiner-arm64-1, VIRT: conteiner-arm-emulado }
     cpus: "0.5"
