@@ -2,6 +2,7 @@
 import base64
 import json
 import os
+import socket
 import threading
 import time
 
@@ -68,6 +69,19 @@ def etcd_cria_se_nao_existe(chave, valor, lease):
     return bool(_etcd("kv/txn", corpo).get("succeeded"))
 
 
+def etcd_cria_tarefa(tarefa_id, registro, tarefa):
+    chave = "/sd/tarefas/" + tarefa_id
+    pendente = "/sd/publicacoes/" + tarefa_id
+    corpo = {
+        "compare": [{"key": _b64(chave), "target": "CREATE", "result": "EQUAL", "create_revision": "0"}],
+        "success": [
+            {"request_put": {"key": _b64(chave), "value": _b64(json.dumps(registro))}},
+            {"request_put": {"key": _b64(pendente), "value": _b64(json.dumps(tarefa))}},
+        ],
+    }
+    return bool(_etcd("kv/txn", corpo).get("succeeded"))
+
+
 def registrar(chave, valor, ttl):
     """Registra o nó no serviço de nomes. Uma thread renova o lease; se o processo
     morrer, o lease expira em `ttl` segundos e a chave some sozinha."""
@@ -97,9 +111,10 @@ def conectar_rabbit():
             ch.queue_declare(FILA_TAREFAS, durable=True)
             ch.queue_declare(FILA_ESTADOS, durable=True)
             ch.queue_bind(FILA_ESTADOS, EXCHANGE_EVENTOS, "#")
+            ch.confirm_delivery()
             return con, ch
-        except pika.exceptions.AMQPError:
-            print("esperando o RabbitMQ...", flush=True)
+        except (pika.exceptions.AMQPError, socket.gaierror) as e:
+            print("esperando o RabbitMQ:", e, flush=True)
             time.sleep(2)
 
 
@@ -107,9 +122,9 @@ PERSISTENTE = pika.BasicProperties(delivery_mode=2)
 
 
 def publicar_tarefa(ch, tarefa):
-    ch.basic_publish("", FILA_TAREFAS, json.dumps(tarefa), PERSISTENTE)
+    ch.basic_publish("", FILA_TAREFAS, json.dumps(tarefa), PERSISTENTE, mandatory=True)
 
 
 def publicar_evento(ch, tarefa_id, estado, **dados):
     evento = dict(dados, id=tarefa_id, estado=estado, hora=time.time())
-    ch.basic_publish(EXCHANGE_EVENTOS, tarefa_id + "." + estado, json.dumps(evento), PERSISTENTE)
+    ch.basic_publish(EXCHANGE_EVENTOS, tarefa_id + "." + estado, json.dumps(evento), PERSISTENTE, mandatory=True)

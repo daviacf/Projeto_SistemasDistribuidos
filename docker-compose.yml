@@ -1,67 +1,77 @@
 # docker compose up --build
-# Nome do projeto e portas diferentes da versão completa, para as duas
-# poderem existir na mesma máquina.
-name: sd-simples
+name: minigrid
 
 x-ambiente: &ambiente
-  ETCD_URL: http://etcd:2379
-  RABBIT_URL: amqp://sd:sd@rabbitmq:5672/%2F
+  ETCD_URL: http://registro-etcd:2379
+  RABBIT_URL: amqp://sd:sd@mensageria-rabbitmq:5672/%2F
 
 x-depende: &depende
-  etcd: { condition: service_healthy }
-  rabbitmq: { condition: service_healthy }
+  registro-etcd: { condition: service_healthy }
+  mensageria-rabbitmq: { condition: service_healthy }
 
 services:
-  etcd:                                   # serviço de nomes + eleição
+  registro-etcd:                          # serviço de nomes + eleição
     image: quay.io/coreos/etcd:v3.5.17
+    restart: unless-stopped
     command: [/usr/local/bin/etcd, --listen-client-urls=http://0.0.0.0:2379,
-              --advertise-client-urls=http://etcd:2379, --data-dir=/etcd-data]
+              --advertise-client-urls=http://registro-etcd:2379, --data-dir=/etcd-data]
     ports: ["23790:2379"]
+    volumes: ["dados-registro:/etcd-data"]
     healthcheck: { test: [CMD, /usr/local/bin/etcdctl, endpoint, health], interval: 3s, retries: 20 }
 
-  rabbitmq:                               # filas persistentes + publicação/assinatura
+  mensageria-rabbitmq:                    # filas persistentes + publicação/assinatura
     image: rabbitmq:3.13-management
+    restart: unless-stopped
     hostname: rabbitmq
     environment: { RABBITMQ_DEFAULT_USER: sd, RABBITMQ_DEFAULT_PASS: sd }
     ports: ["56720:5672", "15680:15672"]
-    volumes: ["rabbitmq-dados:/var/lib/rabbitmq"]
+    volumes: ["dados-mensageria:/var/lib/rabbitmq"]
     healthcheck: { test: [CMD, rabbitmq-diagnostics, -q, check_port_connectivity], interval: 5s, retries: 30 }
 
-  coordenador-1:
+  coordenador-api-replica-1:
     build: .
+    restart: unless-stopped
     command: [uvicorn, coordenador:app, --host, 0.0.0.0, --port, "8000"]
-    environment: { <<: *ambiente, NOME: coordenador-1, URL_PUBLICA: "http://localhost:9001" }
+    environment: { <<: *ambiente, NOME: coordenador-api-replica-1, URL_PUBLICA: "http://localhost:9001" }
     ports: ["9001:8000"]
     depends_on: *depende
 
-  coordenador-2:
+  coordenador-api-replica-2:
     build: .
+    restart: unless-stopped
     command: [uvicorn, coordenador:app, --host, 0.0.0.0, --port, "8000"]
-    environment: { <<: *ambiente, NOME: coordenador-2, URL_PUBLICA: "http://localhost:9002" }
+    environment: { <<: *ambiente, NOME: coordenador-api-replica-2, URL_PUBLICA: "http://localhost:9002" }
     ports: ["9002:8000"]
     depends_on: *depende
 
-  worker-x86-1:
+  executor-linux-amd64-1:
     build: .
-    environment: { <<: *ambiente, NOME: conteiner-x86-1, VIRT: conteiner }
+    restart: unless-stopped
+    platform: linux/amd64
+    environment: { <<: *ambiente, NOME: executor-linux-amd64-1, VIRT: conteiner }
     cpus: "0.5"                           # limites de CPU e memória do contêiner
     mem_limit: 256m
     depends_on: *depende
 
-  worker-x86-2:
+  executor-linux-amd64-2:
     build: .
-    environment: { <<: *ambiente, NOME: conteiner-x86-2, VIRT: conteiner }
+    restart: unless-stopped
+    platform: linux/amd64
+    environment: { <<: *ambiente, NOME: executor-linux-amd64-2, VIRT: conteiner }
     cpus: "0.5"
     mem_limit: 256m
     depends_on: *depende
 
-  worker-arm:                             # outra arquitetura: ARM64 emulado (QEMU)
+  executor-linux-arm64:                   # outra arquitetura: ARM64 emulado (QEMU)
     build: .
+    restart: unless-stopped
     platform: linux/arm64
-    environment: { <<: *ambiente, NOME: conteiner-arm64-1, VIRT: conteiner-arm-emulado }
+    environment: { <<: *ambiente, NOME: executor-linux-arm64, VIRT: conteiner-arm-emulado }
     cpus: "0.5"
     mem_limit: 256m
     depends_on: *depende
 
 volumes:
-  rabbitmq-dados:
+  dados-registro:
+  dados-mensageria:
+    name: sd-simples_rabbitmq-dados

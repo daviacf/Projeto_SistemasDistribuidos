@@ -16,13 +16,15 @@ import time
 import uuid
 
 import pika
+import requests
 
-from comum import (FILA_TAREFAS, conectar_rabbit, etcd_apaga, etcd_get, etcd_lista, etcd_put,
+from comum import (FILA_TAREFAS, FINAIS, conectar_rabbit, etcd_apaga, etcd_get, etcd_lista, etcd_put,
                    publicar_evento, publicar_tarefa, registrar)
 
 VIRT = os.environ.get("VIRT", "vm-de-processo")
 ARQ = platform.machine().lower()
-NOME = os.environ.get("NOME") or "%s-%s-%s" % (VIRT, ARQ, uuid.uuid4().hex[:4])
+NOME = os.environ.get("NOME") or "executor-%s-%s-%s" % (
+    platform.system().lower(), ARQ, uuid.uuid4().hex[:4])
 SANDBOX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sandbox.py")
 LIMITE_CARGA = float(os.environ.get("LIMITE_CARGA", "3"))
 TEM_BC = shutil.which("bc") is not None
@@ -53,26 +55,34 @@ def executar_codigo(tarefa, estado):
     p.stdin.write(json.dumps({"codigo": tarefa["codigo"], "entrada": tarefa["entrada"], "estado": estado}))
     p.stdin.close()
     saida = ("erro", "o sandbox terminou sem resposta")
-    for linha in p.stdout:
-        tipo, dado = linha.split(" ", 1)
-        dado = json.loads(dado)
-        if tipo == "CHECKPOINT":
-            etcd_put("/sd/checkpoints/" + tarefa["id"], {"estado": dado, "worker": NOME})
-            motivo = deve_sair(tarefa["id"])
-            if motivo:
-                p.kill()
-                return ("migrar", motivo)
-        elif tipo == "RESULTADO":
-            saida = ("ok", dado)
-        elif tipo == "ERRO":
-            saida = ("erro", dado)
-    p.wait()
+    try:
+        for linha in p.stdout:
+            tipo, dado = linha.split(" ", 1)
+            dado = json.loads(dado)
+            if tipo == "CHECKPOINT":
+                etcd_put("/sd/checkpoints/" + tarefa["id"], {"estado": dado, "worker": NOME})
+                motivo = deve_sair(tarefa["id"])
+                if motivo:
+                    return ("migrar", motivo)
+            elif tipo == "RESULTADO":
+                saida = ("ok", dado)
+            elif tipo == "ERRO":
+                saida = ("erro", dado)
+        p.wait()
+    finally:
+        if p.poll() is None:
+            p.kill()
+            p.wait()
     return saida
 
 
 def ao_receber(ch, metodo, _props, corpo):
     tarefa = json.loads(corpo)
     tid = tarefa["id"]
+    registro = etcd_get("/sd/tarefas/" + tid)
+    if registro and registro.get("estado") in FINAIS:
+        ch.basic_ack(metodo.delivery_tag)
+        return
 
     # Devolve à fila para outro worker pegar se: a tarefa saiu daqui por
     # sobrecarga, ou ela pede o programa bc e esta máquina não o tem (ex.: Windows).
@@ -95,6 +105,8 @@ def ao_receber(ch, metodo, _props, corpo):
             tipo, valor = "ok", bc(tarefa["bc"])
         else:
             tipo, valor = executar_codigo(tarefa, (ck or {}).get("estado"))
+    except (pika.exceptions.AMQPError, requests.RequestException):
+        raise
     except Exception as e:  # noqa: BLE001
         tipo, valor = "erro", str(e)
 
@@ -114,12 +126,19 @@ def ao_receber(ch, metodo, _props, corpo):
 if __name__ == "__main__":
     registrar("/sd/workers/" + NOME, {"nome": NOME, "arquitetura": ARQ, "virtualizacao": VIRT}, 10)
     while True:   # se o RabbitMQ reiniciar, reconecta e continua
+        con = None
         try:
             con, ch = conectar_rabbit()
             ch.basic_qos(prefetch_count=1)          # uma tarefa por vez
             ch.basic_consume(FILA_TAREFAS, ao_receber)
             print("worker", NOME, "esperando tarefas...", flush=True)
             ch.start_consuming()
-        except pika.exceptions.AMQPError as e:
-            print("conexão com o RabbitMQ perdida:", e, flush=True)
+        except (pika.exceptions.AMQPError, requests.RequestException) as e:
+            print("falha na comunicação com RabbitMQ ou etcd:", e, flush=True)
             time.sleep(2)
+        finally:
+            if con and con.is_open:
+                try:
+                    con.close()
+                except (pika.exceptions.AMQPError, OSError) as e:
+                    print("fechamento da conexão RabbitMQ:", e, flush=True)

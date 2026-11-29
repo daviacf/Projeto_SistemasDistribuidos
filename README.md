@@ -1,4 +1,4 @@
-# MiniGrid (versão simples) — Projeto de Sistemas Distribuídos
+# MiniGrid — Projeto de Sistemas Distribuídos
 
 **Integrantes:** Davi Filho, Grazielly Lauanne, Livia Dutra, Victor Raphael
 
@@ -22,6 +22,11 @@ Python e uma página HTML.
 
 ## Arquitetura
 
+![Diagrama da arquitetura do MiniGrid](diagrama-arquitetura.svg)
+
+O [diagrama em SVG](diagrama-arquitetura.svg) apresenta as camadas, os
+componentes e os ambientes de execução.
+
 ```mermaid
 flowchart LR
     subgraph Aplicação
@@ -29,14 +34,14 @@ flowchart LR
     end
     subgraph Middleware MiniGrid
         E[(etcd<br/>nomes + eleição<br/>+ checkpoints)]
-        C1[coordenador-1<br/>REST]
-        C2[coordenador-2<br/>REST]
+        C1[coordenador-api-replica-1<br/>REST]
+        C2[coordenador-api-replica-2<br/>REST]
         R[[RabbitMQ<br/>fila 'tarefas'<br/>exchange 'eventos']]
     end
     subgraph SO / ambiente virtual
-        W1[worker-x86-1<br/>contêiner]
-        W2[worker-x86-2<br/>contêiner]
-        W3[worker-arm<br/>contêiner ARM64 emulado]
+        W1[executor-linux-amd64-1<br/>contêiner]
+        W2[executor-linux-amd64-2<br/>contêiner]
+        W3[executor-linux-arm64<br/>contêiner ARM64 emulado]
         W4[worker Windows<br/>VM de processo]
     end
     C -- 1. quem é o líder? --> E
@@ -59,8 +64,8 @@ HTTP para REST/etcd e AMQP para o RabbitMQ) → **SO/ambiente virtual**
 
 1. O cliente lê no etcd a chave `/sd/lider` para descobrir o endereço do coordenador líder.
 2. Faz a chamada remota `POST /tarefas` com o código e a entrada.
-3. O líder grava a tarefa no etcd (`recebida`), publica na **fila persistente** `tarefas` e responde **na hora** com o id.
-4. Um worker livre pega a tarefa, publica `em_execucao` e roda o código no sandbox, salvando checkpoints no etcd.
+3. O líder grava a tarefa e sua publicação pendente no etcd, em uma transação, e responde com o id.
+4. O líder publica a tarefa na **fila persistente** `tarefas` e remove a publicação pendente somente após a confirmação do RabbitMQ. Um worker livre pega a tarefa, publica `em_execucao` e roda o código no sandbox, salvando checkpoints no etcd.
 5. Ao terminar, publica `concluida` (ou `falhou`) no exchange `eventos` e só então confirma (*ack*) a mensagem.
 6. O cliente, que assinou o exchange `eventos`, é **notificado**; o líder grava o estado final no etcd.
 
@@ -72,11 +77,31 @@ Pré-requisitos: Docker Desktop e Python 3.8+.
 docker compose up --build
 ```
 
-Isso sobe o projeto `sd-simples`: etcd, RabbitMQ, 2 coordenadores e 3 workers
-(2 x86 e 1 ARM). As portas são diferentes da versão completa, então as duas
-podem rodar juntas: coordenadores em `localhost:9001` e `localhost:9002`,
+Isso sobe o projeto `minigrid` com os serviços:
+
+| Serviço | Responsabilidade |
+|---|---|
+| `registro-etcd` | Registro de nós, eleição e checkpoints |
+| `mensageria-rabbitmq` | Filas de tarefas e eventos |
+| `coordenador-api-replica-1` e `coordenador-api-replica-2` | Réplicas da API |
+| `executor-linux-amd64-1` e `executor-linux-amd64-2` | Execução de tarefas em Linux AMD64 |
+| `executor-linux-arm64` | Execução de tarefas em Linux ARM64 |
+
+O Compose usa o prefixo `minigrid` nos nomes dos contêineres. O worker fora
+do Docker recebe um nome como `executor-windows-amd64-<id>`.
+As portas continuam iguais: coordenadores em `localhost:9001` e `localhost:9002`,
 etcd em `23790`, RabbitMQ em `56720` e o painel dele em
 <http://localhost:15680> (usuário e senha `sd`).
+
+**Ambiente antigo:** a renomeação não migra automaticamente os dados do
+projeto `sd-simples`. O etcd antigo não possui volume persistente: antes de
+remover ou recriar seu contêiner, faça um snapshot e restaure-o no volume do
+novo etcd para preservar estados e checkpoints. O volume do RabbitMQ mantém o
+nome físico `sd-simples_rabbitmq-dados` para preservar as filas existentes; o
+Compose pode avisar que ele pertence ao projeto anterior. Não inicie os dois
+projetos ao mesmo tempo: eles usam as mesmas portas e o mesmo volume do
+RabbitMQ. Depois da migração, voltar ao etcd antigo sem reconciliar os dados
+descartaria as alterações posteriores, pois ele não acompanha o novo volume.
 
 **Interface visual:** abra <http://localhost:9001> (ou <http://localhost:9002>). Nela dá para
 enviar tarefas (primos, `bc` ou código livre), ver qual coordenador é o líder,
@@ -111,9 +136,9 @@ python cliente.py painel
 | Inicialização e registro no serviço de nomes | `docker compose up` e depois `python cliente.py cluster` (lista o líder e os workers registrados) |
 | Worker que entra depois | Rodar `worker-windows.ps1` e repetir `cluster`: o worker novo aparece e passa a receber tarefas |
 | Submissão por RPC e passagem pela fila | Em um terminal, `python cliente.py painel`; em outro, `python cliente.py enviar primos.py`. Mostrar a fila em <http://localhost:15680> |
-| Execução em ambientes diferentes, incluindo ARM | Enviar várias tarefas; o campo `arquitetura` mostra `x86_64`, `aarch64` e `amd64` (Windows). Para forçar o ARM: `docker compose stop worker-x86-1 worker-x86-2` |
+| Execução em ambientes diferentes, incluindo ARM | Enviar várias tarefas; o campo `arquitetura` mostra `x86_64`, `aarch64` e `amd64` (Windows). Para forçar o ARM: `docker compose stop executor-linux-amd64-1 executor-linux-amd64-2` |
 | Migração após desligar o worker | Enviar `primos.py` com `{"n": 300000}`, ver no painel qual worker pegou e rodar `docker compose stop <esse worker>`. Aparece `migrada` e a tarefa termina em outro worker; o resultado lista as máquinas por onde passou |
-| Eleição de novo coordenador | `docker compose stop coordenador-1` e enviar outra tarefa: o cliente redescobre o líder e a resposta vem de `coordenador-2` |
+| Eleição de novo coordenador | Identificar o líder no painel, parar seu serviço com `docker compose stop <serviço-do-líder>` e enviar outra tarefa: o cliente redescobre a outra réplica |
 
 ---
 
@@ -159,8 +184,9 @@ com o Pydantic (se vier errado, responde 422); a resposta também volta em
 JSON. O código da tarefa viaja como texto, que não depende de arquitetura.
 
 **Operação assíncrona:** `POST /tarefas` responde **202** com o id
-imediatamente, sem esperar a execução. O cliente assina o exchange `eventos`
-do RabbitMQ antes de enviar e é **notificado** quando chega o evento
+após gravar a tarefa e a publicação pendente no etcd, sem esperar o RabbitMQ
+nem a execução. O cliente assina o exchange `eventos` do RabbitMQ antes de
+enviar e é **notificado** quando chega o evento
 `concluida` ou `falhou` daquela tarefa.
 
 ## 3. Comunicação orientada a mensagens (RabbitMQ)
@@ -169,31 +195,73 @@ do RabbitMQ antes de enviar e é **notificado** quando chega o evento
   workers. Se nenhum worker estiver ligado, as tarefas ficam guardadas até um
   aparecer (**desacoplamento no tempo**). Cada worker pega uma por vez
   (`prefetch_count=1`) e só confirma no fim.
-- **Exchange `eventos`** (tipo *topic*, publicação/assinatura): cada mudança de
-  estado (`recebida`, `em_execucao`, `migrada`, `concluida`, `falhou`) é
-  publicada uma vez e chega a todos os assinantes: o coordenador líder (pela
-  fila durável `estados`), os clientes que esperam uma tarefa e o painel
-  (`python cliente.py painel`).
+- **Publicação recuperável:** a tarefa e a pendência de publicação são
+  gravadas juntas no etcd. O líder tenta publicar as pendências e as remove
+  apenas depois da confirmação do RabbitMQ. Se o líder ou o RabbitMQ cair,
+  um líder ativo tenta novamente. A republicação durante migração também
+  precisa ser confirmada antes de o worker confirmar a entrega original.
+- **Exchange `eventos`** (tipo *topic*, publicação/assinatura): o coordenador
+  publica `recebida` e os workers publicam `em_execucao`, `migrada`,
+  `concluida` e `falhou`. O coordenador líder consome pela fila durável
+  `estados`; clientes CLI e `python cliente.py painel` usam filas temporárias.
+  O painel HTML não assina o RabbitMQ: ele consulta periodicamente a API do
+  coordenador.
 
 ### Classificação dos fluxos
 
 | Fluxo | Sincronismo | Persistência | Granularidade |
 |---|---|---|---|
+| Cliente CLI → etcd: descobrir o líder | Síncrona | Requisição transiente; registro do líder expira pelo lease | Discreta |
 | Cliente → coordenador: `POST /tarefas` | Síncrona (espera o 202), mas assíncrona em relação à execução | Transiente | Discreta |
-| Cliente → coordenador: consultas `GET` | Síncrona | Transiente | Discreta |
+| Cliente ou painel HTML → coordenador: consultas `GET` e pedido de migração | Síncrona | Transiente | Discreta |
+| Coordenador → etcd: gravar tarefa e publicação pendente em uma transação | Síncrona | Dados armazenados no volume do etcd | Discreta |
 | Coordenador → worker: fila `tarefas` | Assíncrona | Persistente | Discreta |
-| Worker → todos: exchange `eventos` | Assíncrona | Persistente para o líder (fila `estados`); transiente para clientes e painel (filas temporárias) | Discreta |
-| Worker → etcd: checkpoints | Síncrona | Persistente | Discreta |
+| Worker → fila `tarefas`: devolução para migração | Assíncrona | Fila durável e mensagem persistente | Discreta |
+| Coordenador e workers → assinantes: exchange `eventos` | Assíncrona | Persistente para o líder (fila `estados`); transiente para clientes CLI e painel CLI (filas temporárias) | Discreta |
+| Cliente CLI → RabbitMQ: criação da fila e assinatura | Síncrona | Transiente: fila exclusiva e temporária | Discreta |
+| RabbitMQ → cliente CLI: notificações | Assíncrona | Transiente: fila temporária | Discreta |
+| Coordenador → etcd: consultar e gravar tarefas e pedidos de migração | Síncrona | Requisição transiente; dados armazenados no etcd | Discreta |
+| Coordenadores → etcd: eleição de líder | Síncrona | Requisição transiente; registro associado a lease | Discreta |
+| Worker → etcd: checkpoints e consulta de pedidos de migração | Síncrona | Requisição transiente; dados armazenados no etcd | Discreta |
+| Nós → etcd: registro de coordenadores e workers | Síncrona | Requisição transiente; registro associado a lease | Discreta |
 | Nós → etcd: renovação de lease | Síncrona, periódica | Transiente (expira) | Discreta |
 | Worker ↔ sandbox: linhas no stdin/stdout | Síncrona | Transiente | Fluxo |
+
+Na tabela, a persistência de uma requisição HTTP é distinta da persistência dos
+dados que ela grava. O Compose usa volumes para `/etcd-data` e os dados do
+RabbitMQ. O sistema oferece entrega **ao menos uma vez** para tarefas aceitas,
+desde que esses volumes permaneçam disponíveis e os serviços se recuperem.
+Uma falha após a confirmação de publicação e antes da remoção da pendência pode
+causar reentrega; tarefas com efeitos externos devem ser idempotentes. Uma
+tarefa já registrada como concluída não é executada novamente ao ser entregue
+depois da conclusão, mas execuções simultâneas duplicadas ainda são possíveis.
+Perda ou corrupção dos volumes, exclusão de dados e falhas irreparáveis do
+único nó de armazenamento estão fora dessa garantia. Não use
+`docker compose down -v` se precisar preservar os dados.
+
+Para executar os testes de durabilidade:
+
+```
+python -m unittest discover -s testes -v
+```
 
 ## 4. Virtualização e heterogeneidade
 
 | Worker | Virtualização | Interface que imita | Isolamento | Custo de inicialização |
 |---|---|---|---|---|
-| `worker-x86-1/2` | Contêiner Docker (receita no `Dockerfile`, limites `cpus: 0.5` e `mem_limit: 256m`) | Chamadas de sistema do Linux (usa o kernel do hospedeiro, com namespaces e cgroups) | Alto: processos, rede e arquivos separados; CPU e memória limitadas | ~3 s para subir o contêiner |
-| `worker-arm` | Contêiner `linux/arm64` emulado pelo QEMU | Conjunto de instruções ARM64 (cada instrução é traduzida para x86) | Igual ao contêiner | ~25 s para subir; execução bem mais lenta |
-| Worker Windows | Máquina virtual de processo: cada tarefa roda num interpretador Python isolado (`python -I sandbox.py`) | Chamadas de biblioteca / bytecode Python | Menor: processo e diretório separados, sem contêiner | ~80 ms por tarefa |
+| `executor-linux-amd64-1/2` | Contêiner Docker (receita no `Dockerfile`, limites `cpus: 0.5` e `mem_limit: 256m`) | Chamadas de sistema do Linux (usa o kernel do hospedeiro, com namespaces e cgroups) | Alto: processos, rede e arquivos separados; CPU e memória limitadas | Mediana de 1,79 s até o registro no etcd |
+| `executor-linux-arm64` | Contêiner `linux/arm64` emulado pelo QEMU | Conjunto de instruções ARM64 (cada instrução é traduzida para x86) | Igual ao contêiner | Mediana de 12,20 s até o registro no etcd |
+| Worker Windows | Máquina virtual de processo: cada tarefa roda num interpretador Python isolado (`python -I sandbox.py`) | Chamadas de biblioteca / bytecode Python | Menor: processo e diretório separados, sem contêiner | Mediana de 266 ms para iniciar o sandbox, executar e sair |
+
+**Medição em 29/11/2026:** em uma máquina Windows com Docker Desktop em
+`x86_64`, foram feitas três inicializações de cada contêiner já construído. O
+tempo vai do comando `docker start` até o registro do worker no etcd; não
+inclui a construção da imagem e não garante que o worker já esteja consumindo
+mensagens. No Windows, foram executadas sete tarefas triviais diretamente com
+`python -I sandbox.py` (Python 3.15.2), medindo o processo completo. Essa
+medição não inclui a inicialização nem o registro do worker Windows, portanto
+não é diretamente equivalente à dos contêineres. Os valores variam conforme a
+máquina e a carga.
 
 O mesmo código roda nos três porque viaja como texto Python e o estado como
 JSON, formatos que não dependem do processador. O `Dockerfile` é um só; o
@@ -230,6 +298,7 @@ Compose o constrói para `amd64` e para `arm64`.
 /sd/coordenadores/<nome>   coordenadores vivos              lease de 5 s
 /sd/workers/<nome>         workers vivos {arquitetura, ...} lease de 10 s
 /sd/tarefas/<id>           estado, histórico e resultado da tarefa
+/sd/publicacoes/<id>       tarefa aguardando confirmação de publicação
 /sd/checkpoints/<id>       último checkpoint {estado, worker}
 /sd/migrar/<id>            pedido de migração
 ```
