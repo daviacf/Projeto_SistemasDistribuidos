@@ -18,12 +18,14 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
+import pika
+import requests
 
 from comum import (FILA_ESTADOS, FINAIS, conectar_rabbit, etcd_apaga, etcd_cria_se_nao_existe,
-                   etcd_get, etcd_lista, etcd_put, lease_novo, lease_renova, publicar_evento,
-                   publicar_tarefa, registrar)
+                   etcd_cria_tarefa, etcd_get, etcd_lista, etcd_put, lease_novo, lease_renova,
+                   publicar_evento, publicar_tarefa, registrar)
 
-NOME = os.environ.get("NOME", "coordenador")
+NOME = os.environ.get("NOME", "coordenador-api-local")
 URL = os.environ.get("URL_PUBLICA", "http://localhost:9001")
 eu_sou_lider = False
 
@@ -53,6 +55,7 @@ def atualizar_estados():
         if not eu_sou_lider:
             time.sleep(1)
             continue
+        con = None
         try:
             con, ch = conectar_rabbit()
             for metodo, _, corpo in ch.consume(FILA_ESTADOS, inactivity_timeout=1):
@@ -63,6 +66,9 @@ def atualizar_estados():
                 ev = json.loads(corpo)
                 t = etcd_get("/sd/tarefas/" + ev["id"]) or {"id": ev["id"], "historico": []}
                 if t.get("estado") not in FINAIS:
+                    if ev["estado"] == "recebida" and t.get("estado") not in (None, "recebida"):
+                        ch.basic_ack(metodo.delivery_tag)
+                        continue
                     t["estado"] = ev["estado"]
                     for campo in ("worker", "arquitetura", "resultado", "erro"):
                         if campo in ev:
@@ -70,10 +76,42 @@ def atualizar_estados():
                     t["historico"].append({k: v for k, v in ev.items() if k not in ("id", "resultado")})
                     etcd_put("/sd/tarefas/" + ev["id"], t)
                 ch.basic_ack(metodo.delivery_tag)
-            con.close()
         except Exception as e:  # RabbitMQ ou etcd caiu: espera e reconecta
             print("fila de estados:", e, flush=True)
             time.sleep(2)
+        finally:
+            if con and con.is_open:
+                try:
+                    con.close()
+                except (pika.exceptions.AMQPError, OSError) as e:
+                    print("fechamento da fila de estados:", e, flush=True)
+
+
+def despachar_pendentes():
+    pendentes = etcd_lista("/sd/publicacoes/")
+    if not pendentes or not eu_sou_lider:
+        return
+    con, ch = conectar_rabbit()
+    try:
+        for tid, tarefa in pendentes.items():
+            if not eu_sou_lider:
+                break
+            publicar_evento(ch, tid, "recebida", coordenador=NOME)
+            publicar_tarefa(ch, tarefa)
+            etcd_apaga("/sd/publicacoes/" + tid)
+    finally:
+        if con.is_open:
+            con.close()
+
+
+def publicar_pendentes():
+    while True:
+        if eu_sou_lider:
+            try:
+                despachar_pendentes()
+            except (pika.exceptions.AMQPError, requests.RequestException) as e:
+                print("publicações pendentes:", e, flush=True)
+        time.sleep(1)
 
 
 app = FastAPI(title="MiniGrid simples")
@@ -91,6 +129,7 @@ def iniciar():
     registrar("/sd/coordenadores/" + NOME, {"nome": NOME, "url": URL}, 5)
     threading.Thread(target=eleicao, daemon=True).start()
     threading.Thread(target=atualizar_estados, daemon=True).start()
+    threading.Thread(target=publicar_pendentes, daemon=True).start()
 
 
 # ---------------- Interceptador: passa por TODAS as chamadas ----------------
@@ -119,13 +158,13 @@ def so_lider():
 @app.post("/tarefas", status_code=202)
 def submeter(t: NovaTarefa):
     so_lider()
-    tid = uuid.uuid4().hex[:8]
-    etcd_put("/sd/tarefas/" + tid, {"id": tid, "estado": "recebida", "criada": time.time(),
-                                     "tipo": "bc" if t.bc else "código", "historico": []})
-    con, ch = conectar_rabbit()
-    publicar_tarefa(ch, {"id": tid, "codigo": t.codigo, "bc": t.bc, "entrada": t.entrada})
-    publicar_evento(ch, tid, "recebida", coordenador=NOME)
-    con.close()
+    while True:
+        tid = uuid.uuid4().hex
+        registro = {"id": tid, "estado": "recebida", "criada": time.time(),
+                    "tipo": "bc" if t.bc else "código", "historico": []}
+        tarefa = {"id": tid, "codigo": t.codigo, "bc": t.bc, "entrada": t.entrada}
+        if etcd_cria_tarefa(tid, registro, tarefa):
+            break
     return {"id": tid}
 
 
